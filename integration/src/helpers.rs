@@ -10,7 +10,8 @@ use miden_client::{
         Account, AccountBuilder, AccountComponent, AccountId, AccountStorageMode, AccountType,
         StorageSlot,
     },
-    auth::{AuthSecretKey, PublicKeyCommitment},
+    asset::TokenSymbol,
+    auth::{AuthScheme, AuthSecretKey, PublicKeyCommitment},
     builder::ClientBuilder,
     crypto::{rpo_falcon512::SecretKey, FeltRng},
     keystore::FilesystemKeyStore,
@@ -19,6 +20,7 @@ use miden_client::{
     utils::Deserializable,
     Client, Word,
 };
+use miden_standards::account::faucets::create_basic_fungible_faucet;
 use miden_client_sqlite_store::ClientBuilderSqliteExt;
 use miden_core::Felt;
 use miden_mast_package::{Package, SectionId};
@@ -360,5 +362,71 @@ pub async fn create_basic_wallet_account(
         .add_key(&AuthSecretKey::Falcon512Rpo(key_pair))
         .context("Failed to add key to keystore")?;
 
+    Ok(account)
+}
+
+/// Initializes client infrastructure targeting a local Miden node at localhost:57291
+pub async fn setup_local_client() -> Result<ClientSetup> {
+    let endpoint = Endpoint::new("http".into(), "localhost".into(), Some(57291));
+    let timeout_ms = 10_000;
+    let rpc_client = Arc::new(GrpcClient::new(&endpoint, timeout_ms));
+
+    let keystore_path = std::path::PathBuf::from("../keystore-local");
+    let keystore = Arc::new(
+        FilesystemKeyStore::new(keystore_path).context("Failed to initialize local keystore")?,
+    );
+
+    let store_path = std::path::PathBuf::from("../store-local.sqlite3");
+
+    let client = ClientBuilder::new()
+        .rpc(rpc_client)
+        .sqlite_store(store_path)
+        .authenticator(keystore.clone())
+        .in_debug_mode(true.into())
+        .build()
+        .await
+        .context("Failed to build local Miden client")?;
+
+    Ok(ClientSetup { client, keystore })
+}
+
+/// Creates a BasicFungibleFaucet account with Falcon512 authentication
+pub async fn create_faucet_account(
+    client: &mut Client<FilesystemKeyStore>,
+    keystore: Arc<FilesystemKeyStore>,
+    symbol: &str,
+    max_supply: u64,
+    decimals: u8,
+) -> Result<Account> {
+    let mut init_seed = [0_u8; 32];
+    client.rng().fill_bytes(&mut init_seed);
+
+    let key_pair = SecretKey::with_rng(client.rng());
+    let pub_key = PublicKeyCommitment::from(key_pair.public_key().to_commitment());
+
+    let token_symbol =
+        TokenSymbol::new(symbol).context("Failed to create token symbol")?;
+    let auth_scheme = AuthScheme::Falcon512Rpo { pub_key };
+
+    let account = create_basic_fungible_faucet(
+        init_seed,
+        token_symbol,
+        decimals,
+        Felt::new(max_supply),
+        AccountStorageMode::Public,
+        auth_scheme,
+    )
+    .context("Failed to create faucet account")?;
+
+    client
+        .add_account(&account, false)
+        .await
+        .context("Failed to add faucet account to client")?;
+
+    keystore
+        .add_key(&AuthSecretKey::Falcon512Rpo(key_pair))
+        .context("Failed to add faucet key to keystore")?;
+
+    println!("Faucet '{}' ID: {:?}", symbol, account.id());
     Ok(account)
 }

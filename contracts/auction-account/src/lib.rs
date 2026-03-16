@@ -28,6 +28,15 @@ struct AuctionContract {
     p2id_script_root: Value,
 }
 
+/// Compute NoteTag matching NoteTag::with_account_target() for Public/Private accounts.
+/// Uses 14-bit tag length (DEFAULT_LOCAL_ACCOUNT_TARGET_TAG_LENGTH).
+fn compute_note_tag(account_prefix: Felt) -> Tag {
+    let prefix_u64 = account_prefix.as_u64();
+    let high_bits = (prefix_u64 >> 34) as u32;
+    let tag_val = (high_bits & 0xFFFF0000u32) as u64;
+    Tag::from(Felt::new(tag_val).unwrap())
+}
+
 #[component]
 impl AuctionContract {
     /// Receive an asset into the account vault. Must be called from note scripts
@@ -96,7 +105,7 @@ impl AuctionContract {
             let script_root = Digest::from_word(root_word);
             let inputs = vec![prev_bidder[1], prev_bidder[0]]; // [suffix, prefix]
             let recipient = Recipient::compute(serial_num, script_root, inputs);
-            let tag = Tag::from(felt!(0));
+            let tag = compute_note_tag(prev_bidder[0]);
             let note_type = NoteType::from(felt!(2)); // public
             let note_idx = output_note::create(tag, note_type, recipient);
             native_account::remove_asset(refund_asset.clone());
@@ -124,7 +133,6 @@ impl AuctionContract {
         let highest_word: Word = self.highest_bid.read();
         let highest_bid = highest_word[0];
         let root_word: Word = self.p2id_script_root.read();
-        let tag = Tag::from(felt!(0));
         let note_type = NoteType::from(felt!(2)); // public
 
         if highest_bid.as_u64() > 0 {
@@ -144,7 +152,8 @@ impl AuctionContract {
             let script_root1 = Digest::from_word(root_word);
             let inputs1 = vec![owner[1], owner[0]]; // [suffix, prefix]
             let recipient1 = Recipient::compute(serial1, script_root1, inputs1);
-            let note_idx1 = output_note::create(tag, note_type, recipient1);
+            let owner_tag = compute_note_tag(owner[0]);
+            let note_idx1 = output_note::create(owner_tag, note_type, recipient1);
             native_account::remove_asset(bid_asset.clone());
             output_note::add_asset(bid_asset, note_idx1);
 
@@ -156,7 +165,8 @@ impl AuctionContract {
             let script_root2 = Digest::from_word(root_word);
             let inputs2 = vec![winner[1], winner[0]]; // [suffix, prefix]
             let recipient2 = Recipient::compute(serial2, script_root2, inputs2);
-            let note_idx2 = output_note::create(tag, note_type, recipient2);
+            let winner_tag = compute_note_tag(winner[0]);
+            let note_idx2 = output_note::create(winner_tag, note_type, recipient2);
             native_account::remove_asset(prize_asset.clone());
             output_note::add_asset(prize_asset, note_idx2);
         } else {
@@ -173,7 +183,8 @@ impl AuctionContract {
             let script_root = Digest::from_word(root_word);
             let inputs = vec![owner[1], owner[0]];
             let recipient = Recipient::compute(serial, script_root, inputs);
-            let note_idx = output_note::create(tag, note_type, recipient);
+            let owner_tag = compute_note_tag(owner[0]);
+            let note_idx = output_note::create(owner_tag, note_type, recipient);
             native_account::remove_asset(prize_asset.clone());
             output_note::add_asset(prize_asset, note_idx);
         }
