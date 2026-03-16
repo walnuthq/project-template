@@ -30,27 +30,16 @@ pub struct ClientSetup {
     pub keystore: Arc<FilesystemKeyStore>,
 }
 
-/// Initializes test infrastructure with client and keystore
-///
-/// # Returns
-/// A `ClientSetup` containing the initialized client and keystore
-///
-/// # Errors
-/// Returns an error if RPC connection fails, keystore initialization fails,
-/// or client building fails
-pub async fn setup_client() -> Result<ClientSetup> {
-    // Initialize RPC connection
-    let endpoint = Endpoint::testnet();
+async fn build_client(
+    endpoint: Endpoint,
+    keystore_path: std::path::PathBuf,
+    store_path: std::path::PathBuf,
+) -> Result<ClientSetup> {
     let timeout_ms = 10_000;
     let rpc_client = Arc::new(GrpcClient::new(&endpoint, timeout_ms));
 
-    // Initialize keystore
-    let keystore_path = std::path::PathBuf::from("../keystore");
-
     let keystore =
         Arc::new(FilesystemKeyStore::new(keystore_path).context("Failed to initialize keystore")?);
-
-    let store_path = std::path::PathBuf::from("../store.sqlite3");
 
     let client = ClientBuilder::new()
         .rpc(rpc_client)
@@ -62,6 +51,40 @@ pub async fn setup_client() -> Result<ClientSetup> {
         .context("Failed to build Miden client")?;
 
     Ok(ClientSetup { client, keystore })
+}
+
+/// Initializes test infrastructure with client and keystore
+///
+/// # Returns
+/// A `ClientSetup` containing the initialized client and keystore
+///
+/// # Errors
+/// Returns an error if RPC connection fails, keystore initialization fails,
+/// or client building fails
+pub async fn setup_client() -> Result<ClientSetup> {
+    setup_client_for_paths(
+        Endpoint::testnet(),
+        std::path::PathBuf::from("../keystore"),
+        std::path::PathBuf::from("../store.sqlite3"),
+    )
+    .await
+}
+
+pub async fn setup_local_client() -> Result<ClientSetup> {
+    setup_client_for_paths(
+        Endpoint::new("http".into(), "localhost".into(), Some(57291)),
+        std::path::PathBuf::from("../local-keystore"),
+        std::path::PathBuf::from("../local-store.sqlite3"),
+    )
+    .await
+}
+
+pub async fn setup_client_for_paths(
+    endpoint: Endpoint,
+    keystore_path: std::path::PathBuf,
+    store_path: std::path::PathBuf,
+) -> Result<ClientSetup> {
+    build_client(endpoint, keystore_path, store_path).await
 }
 
 /// Builds a Miden project in the specified directory
