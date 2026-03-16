@@ -29,4 +29,5 @@ local-node-data/
 
 # Ignore contract build artifacts
 contracts/**/target/
+local-accounts/
 
