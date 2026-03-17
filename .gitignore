@@ -26,6 +26,7 @@ keystore/
 local-store.sqlite3
 local-keystore/
 local-node-data/
+local-node-accounts/
 
 # Ignore contract build artifacts
 contracts/**/target/

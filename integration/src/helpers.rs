@@ -39,8 +39,11 @@ pub struct ClientSetup {
 /// Returns an error if RPC connection fails, keystore initialization fails,
 /// or client building fails
 pub async fn setup_client() -> Result<ClientSetup> {
-    // Initialize RPC connection
-    let endpoint = Endpoint::testnet();
+    // Initialize RPC connection — use MIDEN_RPC_URL env var or default to local node
+    let endpoint = match std::env::var("MIDEN_RPC_URL").as_deref() {
+        Ok("testnet") => Endpoint::testnet(),
+        _ => Endpoint::localhost(),
+    };
     let timeout_ms = 10_000;
     let rpc_client = Arc::new(GrpcClient::new(&endpoint, timeout_ms));
 
@@ -56,7 +59,7 @@ pub async fn setup_client() -> Result<ClientSetup> {
         .rpc(rpc_client)
         .sqlite_store(store_path)
         .authenticator(keystore.clone())
-        .in_debug_mode(true.into())
+        .in_debug_mode(false.into())
         .build()
         .await
         .context("Failed to build Miden client")?;

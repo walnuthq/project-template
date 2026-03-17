@@ -1,131 +1,179 @@
-# Miden Project
+# RPS Game Contracts
 
-A workspace structure for building Miden smart contract applications.
+Miden smart contracts for a two-player Rock-Paper-Scissors game using the commitment-reveal pattern.
 
-## **Installation**
+## Contracts
 
-Before getting started, ensure you have the following prerequisites:
+### `rps-game-account` -- Game State Account
 
-1. **Install Rust** - Make sure you have Rust installed on your system. If not, install it from [rustup.rs](https://rustup.rs/)
+An account component that stores the full game state in a single `StorageMap`. Manages the game lifecycle from commits through reveals to winner determination.
 
-2. **Install midenup toolchain** - Follow the installation instructions at: <https://github.com/0xMiden/midenup>
+**Storage layout** (map keys `[0,0,0,N]`):
 
-## **Structure**
+| Key | Description | Values |
+|-----|-------------|--------|
+| N=1 | Game phase | 0=empty, 1=one\_commit, 2=two\_commits, 3=one\_reveal, 4=complete |
+| N=2 | Player 1 ID | `[0, 0, suffix, prefix]` |
+| N=3 | Player 2 ID | `[0, 0, suffix, prefix]` |
+| N=4 | Player 1 commitment | `[h0, h1, h2, h3]` (RPO hash) |
+| N=5 | Player 2 commitment | `[h0, h1, h2, h3]` (RPO hash) |
+| N=6 | Player 1 revealed move | `[0, 0, 0, move]` (1=Rock, 2=Paper, 3=Scissors) |
+| N=7 | Player 2 revealed move | `[0, 0, 0, move]` |
+| N=8 | Winner | `[0, 0, 0, W]` (0=none, 1=P1, 2=P2, 3=draw) |
 
-```text
-miden-project/
-├── contracts/                   # Each contract as individual crate
-│   ├── counter-account/         # Example: Counter account contract
-│   └── increment-note/          # Example: Increment note contract
-├── integration/                 # Integration crate (scripts + tests)
-│   ├── src/
-│   │   ├── bin/                 # Rust binaries for on-chain interactions
-│   │   ├── config.rs            # Temporary config file (do not modify!)
-│   │   ├── helpers.rs           # Temporary helper file (do not modify!)
-│   │   └── lib.rs
-│   └── tests/                   # Test files
-├── Cargo.toml                   # Workspace root
-└── rust-toolchain.toml          # Temporary Rust toolchain specification
+**Methods:**
+- `commit_move(prefix, suffix, commitment)` -- Store a player's hashed move. First caller becomes Player 1, second becomes Player 2. Panics if phase > 1.
+- `reveal_move(prefix, suffix, move_val, nonce)` -- Verify `RPO_hash(move, nonce)` matches stored commitment, store the revealed move, and determine the winner on the second reveal.
+- `reset_game()` -- Clear all storage slots back to zero.
+- `get_game_phase()`, `get_player(slot)`, `get_commitment(slot)`, `get_winner()` -- Read-only accessors.
+
+### `rps-commit-note` -- Commit Note Script
+
+A note script that reads 6 inputs and calls `commit_move` on the game account:
+
+```
+inputs: [player_prefix, player_suffix, h0, h1, h2, h3]
 ```
 
-## **Design Philosophy**
+The sender computes `commitment = RPO_hash(move, nonce)` off-chain and passes the 4 hash felts as note inputs.
 
-This workspace follows a clean separation of concerns:
+### `rps-reveal-note` -- Reveal Note Script
 
-### **Contracts Folder - Miden Development**
+A note script that reads 4 inputs and calls `reveal_move` on the game account:
 
-The `contracts/` folder is your primary working directory when writing Miden smart contract code. Each contract is organized as its own individual crate, allowing for:
+```
+inputs: [player_prefix, player_suffix, move_val, nonce]
+```
 
-- Independent versioning and dependencies
-- Clear isolation between different contracts
-- Easy contract management and modularization
+The game account re-computes the hash on-chain and verifies it against the stored commitment.
 
-When you're working on Miden Rust code (writing smart contracts), you'll be working in the `contracts/` directory.
+## Building
 
-### **Integration Crate - Scripts and Testing**
+Build each contract individually (from the `project-template/` directory):
 
-The `integration/` crate is your working directory for interacting with compiled contracts. All on-chain interactions, scripts, and tests are housed within this single crate. This includes:
+```bash
+cargo miden build --manifest-path contracts/rps-game-account/Cargo.toml --release
+cargo miden build --manifest-path contracts/rps-commit-note/Cargo.toml --release
+cargo miden build --manifest-path contracts/rps-reveal-note/Cargo.toml --release
+```
 
-- **Binaries** (`src/bin/`): Rust executables for deploying and interacting with your contracts on-chain
-- **Tests** (`tests/`): Integration tests for validating your contract behavior
+Output `.masp` packages are written to each contract's `target/miden/release/` directory.
 
-This structure provides flexibility as your application grows, allowing you to add custom dependencies, sophisticated tooling, and independent configuration specific to your deployment and testing needs.
+## Testing
 
-> **Important Note**: The `helpers.rs` file inside the `integration/` crate is temporary and exists only to facilitate current development workflows. **Do not modify this file unless you know what you are doing!** It will be removed in future versions.
+Integration tests validate the full game flow using Miden's `MockChain`:
 
-## **Adding New Contracts**
+```bash
+# Run all RPS tests
+cargo test -p integration --release --test rps_test
 
-To create a new contract crate, run the following command from the workspace root:
+# Run a specific test
+cargo test -p integration --release --test rps_test test_full_game_player1_wins
+```
+
+**Test cases:**
+- `test_full_game_player1_wins` -- Full 4-step game flow: P1 commits Rock, P2 commits Scissors, both reveal, P1 wins.
+- `test_draw` -- Both players pick Rock, result is a draw.
+- `test_invalid_reveal_panics` -- Reveal with a different move than committed causes transaction failure (hash mismatch).
+- `test_reset_game` -- Verifies that state changes correctly after a commit.
+
+## Deploying to Testnet
+
+### 1. Start a local node (optional, for local testing)
+
+```bash
+miden-node bundled start --data-directory local-node-data --rpc.url http://0.0.0.0:57291
+```
+
+### 2. Deploy the game account
+
+```bash
+cargo run --bin deploy_rps --release
+```
+
+This binary (`integration/src/bin/deploy_rps.rs`):
+1. Builds the `rps-game-account` package
+2. Creates an account with `AccountStorageMode::Network` and initial empty storage (keys 1-8 zeroed)
+3. Syncs with the network
+
+The output will show the deployed account's hex ID. Copy it into `frontend-template/src/config.ts` as `RPS_GAME_ADDRESS`.
+
+### 3. Play via CLI
+
+Play a full game from the command line without the frontend:
+
+```bash
+cargo run --bin play_rps --release -- <game_account_hex> <p1_move> <p2_move>
+```
+
+Moves: `1` = Rock, `2` = Paper, `3` = Scissors
+
+**Example** (Player 1 picks Rock, Player 2 picks Scissors):
+
+```bash
+cargo run --bin play_rps --release -- 0x1234abcd 1 3
+```
+
+This binary (`integration/src/bin/play_rps.rs`):
+1. Creates two temporary wallet accounts (Player 1, Player 2)
+2. Computes `RPO_hash(move, nonce)` commitments for each player
+3. Submits commit notes for both players (phase 0 → 1 → 2)
+4. Submits reveal notes for both players (phase 2 → 3 → 4)
+5. Prints the winner based on standard RPS rules
+
+## Game Flow Diagram
+
+```
+Player 1                    Game Account                    Player 2
+   |                            |                              |
+   |-- commit_note(hash(R,42)) -->|                            |
+   |                            | phase=1, store P1+hash      |
+   |                            |<-- commit_note(hash(S,99)) --|
+   |                            | phase=2, store P2+hash      |
+   |                            |                              |
+   |-- reveal_note(R, 42) ----->|                              |
+   |                            | verify hash, phase=3         |
+   |                            |<-- reveal_note(S, 99) -------|
+   |                            | verify hash, phase=4         |
+   |                            | Rock beats Scissors          |
+   |                            | winner=1 (Player 1)          |
+```
+
+## Adding New Contracts
+
+To scaffold a new contract crate:
 
 ```bash
 miden cargo-miden new --account contracts/my-account
 ```
 
-This will scaffold a new contract crate inside the `contracts/` directory with all the necessary boilerplate.
+## Project Structure
 
-## **Adding Binaries for On-Chain Interactions**
-
-Binaries are used for deploying contracts and performing on-chain interactions. To add a new binary:
-
-1. Create a new `.rs` file in `integration/src/bin/` (e.g., `deploy_contract.rs`)
-2. Write your binary code as a standard Rust executable with a `main()` function
-3. Run the binary using the commands shown below
-
-## **Testing Your Contracts**
-
-Tests are located in `integration/tests/`. To add a new test:
-
-1. Create a new test file in `integration/tests/` (e.g., `my_contract_test.rs`)
-2. Write your test functions using the standard Rust testing framework
-3. Run tests using the commands shown below
-
-## **Commands**
-
-### Compile a Contract
-
-```bash
-# Compile a specific contract
-miden cargo-miden build --manifest-path contracts/counter-account/Cargo.toml
-
-# Or navigate to the contract directory
-cd contracts/counter-account
-miden cargo-miden build
 ```
-
-### Run a Binary
-
-```bash
-# Navigate to integration crate and run a binary
-cd integration
-cargo run --bin increment_count
+project-template/
+├── contracts/
+│   ├── rps-game-account/        # Game state account component
+│   │   ├── Cargo.toml
+│   │   └── src/lib.rs
+│   ├── rps-commit-note/         # Commit move note script
+│   │   ├── Cargo.toml
+│   │   └── src/lib.rs
+│   ├── rps-reveal-note/         # Reveal move note script
+│   │   ├── Cargo.toml
+│   │   └── src/lib.rs
+│   ├── counter-account/         # Example: Counter account (template demo)
+│   └── increment-note/          # Example: Increment note (template demo)
+├── integration/
+│   ├── tests/
+│   │   ├── rps_test.rs          # RPS integration tests
+│   │   └── counter_test.rs      # Counter demo tests
+│   ├── src/
+│   │   ├── helpers.rs           # Test/deployment helper functions
+│   │   ├── lib.rs
+│   │   └── bin/
+│   │       ├── deploy_rps.rs    # Deploy game account to testnet
+│   │       └── play_rps.rs      # Play a full game via CLI
+│   └── Cargo.toml
+├── Cargo.toml                   # Workspace root
+└── rust-toolchain.toml
 ```
-
-### Run Tests
-
-```bash
-# Navigate to integration crate and run tests
-cd integration
-cargo test                      # Run all tests
-cargo test counter_test         # Run specific test file
-```
-
-## **Extending the Workspace**
-
-If you need to extend the workspace with new crates (for example, to add libraries or additional tools), it is recommended to add these new crates in the root of the project directory. This helps keep the project structure clean and makes it easier to manage dependencies and workspace configuration.
-
-To add a new crate to the workspace:
-
-1. From the project root, run:
-   ```bash
-   cargo new my-new-crate
-   ```
-2. Then add the crate path (e.g., `my-new-crate`) to the `[workspace].members` section of your `Cargo.toml`.
-
-**Note:** Avoid adding new crates as subdirectories under `contracts/` or `integration/`, unless they are intended to be contract crates or part of integration specifically. Keeping new crates at the root makes the project easier to understand and maintain.
-
-## AI Developer Experience
-
-This template includes resources for AI-assisted development:
-- `CLAUDE.md` — Project context loaded automatically by Claude Code
-- `.claude/skills/` — On-demand skill files for Miden SDK patterns, pitfalls, testing, and source exploration
-- `.claude/hooks/build-contracts.sh` — Automatic build verification after contract edits
